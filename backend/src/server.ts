@@ -1,3 +1,4 @@
+import { initRag } from './rag.js';
 import { aiRouter } from './ai.js';
 import express from 'express';
 import { authRouter, initAuth } from './auth.js';
@@ -14,7 +15,7 @@ app.use(cors({ origin: 'http://localhost:5173' }));
 app.use(express.json({limit:'256kb'}));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'DevLens API', version: '0.8.0' });
+  res.json({ status: 'ok', service: 'DevLens API', version: '0.9.0' });
 });
 
 app.get('/api/db/health', async (_req, res) => {
@@ -36,6 +37,7 @@ app.use('/api/repositories', repositoryRouter);
 app.use('/api/portfolios', portfolioRouter);
 await initAuth();
 await initPortfolios();
+await initRag();
 
 app.listen(port, '127.0.0.1', () => {
   console.log(`DevLens API running at http://localhost:${port}`);
