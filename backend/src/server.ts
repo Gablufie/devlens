@@ -1,3 +1,4 @@
+import { aiRouter } from './ai.js';
 import express from 'express';
 import { authRouter, initAuth } from './auth.js';
 import cors from 'cors';
@@ -13,7 +14,7 @@ app.use(cors({ origin: 'http://localhost:5173' }));
 app.use(express.json({limit:'256kb'}));
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'DevLens API', version: '0.7.0' });
+  res.json({ status: 'ok', service: 'DevLens API', version: '0.8.0' });
 });
 
 app.get('/api/db/health', async (_req, res) => {
@@ -27,6 +28,7 @@ app.get('/api/db/health', async (_req, res) => {
   }
 });
 
+app.use('/api/ai', aiRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/developers', developerRouter);
 app.use('/api/repositories', repositoryRouter);
