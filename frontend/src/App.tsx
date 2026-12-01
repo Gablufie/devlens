@@ -1,3 +1,4 @@
+import AuthStatus from './AuthStatus'
 import { useState } from 'react'
 import PortfolioStudio from './PortfolioStudio'
 import DeveloperAnalytics from './DeveloperAnalytics'
@@ -28,7 +29,7 @@ export default function App() {
     finally { setLoading(false) }
   }
   return <main className="min-h-screen mx-auto max-w-6xl px-5 py-8 sm:px-10">
-    <header className="flex items-center gap-3 border-b border-slate-700 pb-6"><ScanSearch className="text-blue-400" size={32}/><div><h1 className="text-2xl font-bold">DevLens</h1><p className="text-xs text-slate-400">Developer Intelligence · V0.5.1</p></div></header>
+    <header className="flex items-center gap-3 border-b border-slate-700 pb-6"><ScanSearch className="text-blue-400" size={32}/><div><h1 className="text-2xl font-bold">DevLens</h1><p className="text-xs text-slate-400">Developer Intelligence · V0.6</p></div><AuthStatus/></header>
     <section className="py-10"><p className="text-sm text-blue-400">GITHUB EXPLORER</p><h2 className="mt-2 text-3xl sm:text-4xl font-bold">Discover the developer behind the code.</h2><p className="mt-3 text-slate-400">Explore any public GitHub profile and its projects.</p>
       <form onSubmit={search} className="mt-6 flex flex-wrap gap-3"><input aria-label="GitHub username" value={username} onChange={e=>setUsername(e.target.value)} placeholder="Enter GitHub username" required className="min-w-0 flex-1 rounded-xl border border-slate-700 bg-slate-900 p-3"/><button disabled={loading} className="flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-3 font-medium text-white disabled:opacity-50"><Search size={18}/>{loading?'Searching…':'Explore'}</button></form>
       {error && <p role="alert" className="mt-4 text-red-400">{error}</p>}
