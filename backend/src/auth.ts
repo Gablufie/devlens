@@ -33,8 +33,8 @@ authRouter.get('/github/callback', async(req,res)=>{
  const old=cookie(req.headers.cookie,'dl_session'); if(old)await pool.query('DELETE FROM auth_sessions WHERE token_hash=$1',[hash(old)]);
  await pool.query('DELETE FROM auth_sessions WHERE expires_at<=NOW()');
  const session=randomBytes(32).toString('hex'); await pool.query("INSERT INTO auth_sessions(token_hash,github_id,expires_at) VALUES($1,$2,NOW()+INTERVAL '7 days')",[hash(session),user.id]);
- res.cookie('dl_session',session,{...options,maxAge:604800000});res.redirect(origin);
+ res.clearCookie('dl_session',options);res.cookie('dl_session',session,{...options,path:'/api',maxAge:604800000});res.redirect(origin);
  }catch{console.error('GitHub OAuth failed');res.redirect(origin+'/?auth=failed');}
 });
 authRouter.get('/me',async(req,res)=>{const token=cookie(req.headers.cookie,'dl_session');if(!token){res.json({user:null});return;}try{const r=await pool.query('SELECT u.github_id,u.username,u.name,u.avatar_url FROM auth_sessions s JOIN auth_users u USING(github_id) WHERE s.token_hash=$1 AND s.expires_at>NOW()',[hash(token)]);res.json({user:r.rows[0]||null});}catch{res.status(503).json({message:'Session lookup failed'});}});
-authRouter.post('/logout',async(req,res)=>{if(req.headers.origin!==origin){res.status(403).json({message:'Invalid origin'});return;}try{const token=cookie(req.headers.cookie,'dl_session');if(token)await pool.query('DELETE FROM auth_sessions WHERE token_hash=$1',[hash(token)]);res.clearCookie('dl_session',options);res.json({ok:true});}catch{res.status(503).json({message:'Logout failed'});}});
+authRouter.post('/logout',async(req,res)=>{if(req.headers.origin!==origin){res.status(403).json({message:'Invalid origin'});return;}try{const token=cookie(req.headers.cookie,'dl_session');if(token)await pool.query('DELETE FROM auth_sessions WHERE token_hash=$1',[hash(token)]);res.clearCookie('dl_session',options);res.clearCookie('dl_session',{...options,path:'/api'});res.json({ok:true});}catch{res.status(503).json({message:'Logout failed'});}});
