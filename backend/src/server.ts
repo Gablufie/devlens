@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import 'dotenv/config';
 import { developerRouter } from './github.js';
+import { repositoryRouter } from './repositories.js';
 import { pool } from './db.js';
 
 const app = express();
@@ -10,7 +11,7 @@ app.use(cors({ origin: 'http://localhost:5173' }));
 app.use(express.json());
 
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'DevLens API', version: '0.1.0' });
+  res.json({ status: 'ok', service: 'DevLens API', version: '0.3.0' });
 });
 
 app.get('/api/db/health', async (_req, res) => {
@@ -25,6 +26,7 @@ app.get('/api/db/health', async (_req, res) => {
 });
 
 app.use('/api/developers', developerRouter);
+app.use('/api/repositories', repositoryRouter);
 
 app.listen(port, '127.0.0.1', () => {
   console.log(`DevLens API running at http://localhost:${port}`);
