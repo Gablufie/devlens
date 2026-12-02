@@ -6,7 +6,7 @@ import { geminiFetch } from './gemini-client.js';
 import { retrieve } from './rag.js';
 import { evaluationCases, recordEvaluation } from './evaluation.js';
 export const aiRouter = Router();
-const usage = new Map<string, { count: number; until: number }>();
+
 let active = 0;
 aiRouter.post('/ask', async (req,res) => {
   res.set('Cache-Control','no-store');
@@ -15,23 +15,31 @@ aiRouter.post('/ask', async (req,res) => {
   if(typeof owner!=='string'||!/^[\w-]{1,39}$/.test(owner)||typeof repo!=='string'||!/^[\w.-]{1,100}$/.test(repo)||repo==='.'||repo==='..'||typeof question!=='string'||!question.trim()||question.length>1000){res.status(400).json({message:'Invalid repository or question (maximum 1000 characters).'});return;}
   const token=req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith('dl_session='))?.slice(11)||'';
   if(!/^[a-f0-9]{64}$/.test(token)){res.status(401).json({message:'Sign in with GitHub first.'});return;}
+  let logEvaluation: (status:number) => Promise<void> = async () => {};
+  const send = async (status:number, body:unknown) => { await logEvaluation(status); res.status(status).json(body); };
   try {
     const session=await pool.query('SELECT github_id FROM auth_sessions WHERE token_hash=$1 AND expires_at>NOW()',[createHash('sha256').update(token).digest('hex')]);
     if(!session.rowCount){res.status(401).json({message:'Sign in with GitHub first.'});return;}
     const key=process.env.GEMINI_API_KEY?.trim(); if(!key){res.status(503).json({message:'AI API key is not configured.'});return;}
-    const now=Date.now(); for(const [id,v] of usage)if(v.until<=now)usage.delete(id);
-    const id=String(session.rows[0].github_id); const limit=usage.get(id)||{count:0,until:now+3600000};
-    if(limit.count>=10||active>=2||(!usage.has(id)&&usage.size>=1000)){res.status(429).json({message:'AI usage limit reached. Try again later.'});return;}
-    limit.count++;usage.set(id,limit);active++;
+    const id=String(session.rows[0].github_id);
+    if(active>=2){res.status(429).json({message:'AI usage limit reached. Try again later.'});return;}
+    const quota=await pool.query(`INSERT INTO ai_usage_limits (bucket,count,expires_at)
+      VALUES ($1,1,NOW()+INTERVAL '1 hour')
+      ON CONFLICT (bucket) DO UPDATE SET
+      count=CASE WHEN ai_usage_limits.expires_at<=NOW() THEN 1 ELSE ai_usage_limits.count+1 END,
+      expires_at=CASE WHEN ai_usage_limits.expires_at<=NOW() THEN NOW()+INTERVAL '1 hour' ELSE ai_usage_limits.expires_at END
+      WHERE ai_usage_limits.expires_at<=NOW() OR ai_usage_limits.count<10 RETURNING count`,[id]);
+    if(!quota.rowCount){res.status(429).json({message:'AI usage limit reached. Try again later.'});return;}
+    active++;
     const started=Date.now();
     const test=owner.toLowerCase()==='gablufie' && repo.toLowerCase()==='stockradar' ? evaluationCases.find(c=>c.id===evaluationCase && c.question===question) : undefined;
     let evidence:unknown=[]; let mode:string|null=null; let output:string|null=null;
     const evaluationModel=process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
-    if(test) res.once('finish',()=>{void recordEvaluation({githubId:id,caseId:test.id,repository:`${owner}/${repo}`,question,answer:output,evidence,retrieval:mode,latency:Date.now()-started,model:evaluationModel,status:res.statusCode}).catch(()=>console.error('Evaluation persistence failed'));});
+    if(test) logEvaluation=async(status)=>{await recordEvaluation({githubId:id,caseId:test.id,repository:`${owner}/${repo}`,question,answer:output,evidence,retrieval:mode,latency:Date.now()-started,model:evaluationModel,status}).catch(()=>console.error('Evaluation persistence failed'));};
     try {
       const base=`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
       const info=await github(base,0);
-      if(info.private!==false||(info.visibility&&info.visibility!=='public')){res.status(404).json({message:'Public repositories only.'});return;}
+      if(info.private!==false||(info.visibility&&info.visibility!=='public')){await send(404,{message:'Public repositories only.'});return;}
       let readme='';try{const r=await github(base+'/readme',0);readme=Buffer.from(r.content||'','base64').toString('utf8').slice(0,12000);}catch(e){if(!(e instanceof GitHubError)||e.status!==404)throw e;}
       const languages=await github(base+'/languages',0);
       const retrieved=await retrieve(info,readme,languages,question);
@@ -44,12 +52,12 @@ aiRouter.post('/ask', async (req,res) => {
         const failure=await r.json().catch(()=>null);
         const providerStatus=typeof failure?.error?.status==='string' && /^[A-Z_]{1,60}$/.test(failure.error.status) ? failure.error.status : 'UNKNOWN';
         console.error('Gemini generation failed', {httpStatus:r.status, providerStatus, model});
-        res.status(r.status===429?429:502).json({message:r.status===429?'Gemini free-tier quota or rate limit reached. Try again later.':r.status===404?'Gemini model unavailable. Check GEMINI_MODEL.':`Gemini generation failed (HTTP ${r.status}, ${providerStatus}). Try again later or check backend logs.`});return;}
+        await send(r.status===429?429:502,{message:r.status===429?'Gemini free-tier quota or rate limit reached. Try again later.':r.status===404?'Gemini model unavailable. Check GEMINI_MODEL.':`Gemini generation failed (HTTP ${r.status}, ${providerStatus}). Try again later or check backend logs.`});return;}
       const data=await r.json();
       const answer=data.candidates?.[0]?.content?.parts?.filter((p:{thought?:boolean;text?:string})=>!p.thought&&typeof p.text==='string').map((p:{text:string})=>p.text).join('\n');
-      if(typeof answer!=='string'||!answer.trim()){res.status(502).json({message:'AI returned no answer.'});return;}
+      if(typeof answer!=='string'||!answer.trim()){await send(502,{message:'AI returned no answer.'});return;}
       output=answer;
-      res.json({answer,sources,indexed:retrieved.indexed,retrieval:retrieved.retrieval});
+      await send(200,{answer,sources,indexed:retrieved.indexed,retrieval:retrieved.retrieval});
     }finally{active--;}
-  }catch(e){const embeddingStatus=(e as {embeddingStatus?:number}).embeddingStatus;if(embeddingStatus){res.status(embeddingStatus===429?429:502).json({message:embeddingStatus===429?'Gemini embedding quota reached. Try later.':'Embedding request failed. Check GEMINI_EMBEDDING_MODEL and access.'});return;}if(e instanceof GitHubError){res.status(e.status===404?404:e.status===429?429:502).json({message:e.message});return;} const kind=e instanceof Error?e.name:'Unknown'; console.error('AI pipeline failed', {kind}); res.status(502).json({message:kind==='TimeoutError'?'AI request timed out. Please retry.':'Unable to retrieve repository evidence or generate an answer. Check backend logs.'});}
+  }catch(e){const embeddingStatus=(e as {embeddingStatus?:number}).embeddingStatus;if(embeddingStatus){await send(embeddingStatus===429?429:502,{message:embeddingStatus===429?'Gemini embedding quota reached. Try later.':'Embedding request failed. Check GEMINI_EMBEDDING_MODEL and access.'});return;}if(e instanceof GitHubError){await send(e.status===404?404:e.status===429?429:502,{message:e.message});return;} const kind=e instanceof Error?e.name:'Unknown'; console.error('AI pipeline failed', {kind}); await send(502,{message:kind==='TimeoutError'?'AI request timed out. Please retry.':'Unable to retrieve repository evidence or generate an answer. Check backend logs.'});}
 });

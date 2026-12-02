@@ -17,6 +17,11 @@ app.disable('x-powered-by');
 app.use(cors({ origin: process.env.FRONTEND_URL || 'http://localhost:5173' }));
 app.use(express.json({limit:'256kb'}));
 
+app.use('/api', async (_req, res, next) => {
+  try { await initialize(); next(); }
+  catch { res.status(503).json({message:'Database initialization failed'}); }
+});
+
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', service: 'DevLens API', version: '1.0.0-rc.1' });
 });
@@ -39,16 +44,29 @@ app.use('/api/repositories', repositoryRouter);
 
 app.use('/api/portfolios', portfolioRouter);
 app.use('/api', (_req, res) => { res.status(404).json({ message: 'API route not found' }); });
-if (process.env.NODE_ENV === 'production') {
+if (process.env.NODE_ENV === 'production' && !process.env.VERCEL) {
   const frontend = fileURLToPath(new URL('../../frontend/dist/', import.meta.url));
   app.use(express.static(frontend));
   app.get('/{*path}', (_req, res) => { res.sendFile('index.html', { root: frontend }); });
 }
-await initAuth();
-await initPortfolios();
-await initRag();
-await initEvaluation();
+let initialization: Promise<void> | undefined;
+function initialize() {
+  return initialization ??= (async () => {
+    await initAuth();
+    await initPortfolios();
+    await initRag();
+    await initEvaluation();
+    await pool.query(`CREATE TABLE IF NOT EXISTS ai_usage_limits (
+      bucket TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at TIMESTAMPTZ NOT NULL
+    )`);
+  })().catch(error => { initialization = undefined; throw error; });
+}
 
+if (!process.env.VERCEL) {
+await initialize();
 app.listen(port, process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1', () => {
   console.log(`DevLens API running at http://localhost:${port}`);
 });
+
+}
+export default app;
