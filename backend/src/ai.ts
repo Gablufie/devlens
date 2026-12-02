@@ -4,13 +4,14 @@ import { pool } from './db.js';
 import { github, GitHubError } from './github-client.js';
 import { geminiFetch } from './gemini-client.js';
 import { retrieve } from './rag.js';
+import { evaluationCases, recordEvaluation } from './evaluation.js';
 export const aiRouter = Router();
 const usage = new Map<string, { count: number; until: number }>();
 let active = 0;
 aiRouter.post('/ask', async (req,res) => {
   res.set('Cache-Control','no-store');
   if(req.headers.origin !== (process.env.FRONTEND_URL || 'http://localhost:5173')) {res.status(403).json({message:'Invalid origin'});return;}
-  const {owner,repo,question}=req.body || {};
+  const {owner,repo,question,evaluationCase}=req.body || {};
   if(typeof owner!=='string'||!/^[\w-]{1,39}$/.test(owner)||typeof repo!=='string'||!/^[\w.-]{1,100}$/.test(repo)||repo==='.'||repo==='..'||typeof question!=='string'||!question.trim()||question.length>1000){res.status(400).json({message:'Invalid repository or question (maximum 1000 characters).'});return;}
   const token=req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith('dl_session='))?.slice(11)||'';
   if(!/^[a-f0-9]{64}$/.test(token)){res.status(401).json({message:'Sign in with GitHub first.'});return;}
@@ -22,6 +23,11 @@ aiRouter.post('/ask', async (req,res) => {
     const id=String(session.rows[0].github_id); const limit=usage.get(id)||{count:0,until:now+3600000};
     if(limit.count>=10||active>=2||(!usage.has(id)&&usage.size>=1000)){res.status(429).json({message:'AI usage limit reached. Try again later.'});return;}
     limit.count++;usage.set(id,limit);active++;
+    const started=Date.now();
+    const test=owner.toLowerCase()==='gablufie' && repo.toLowerCase()==='stockradar' ? evaluationCases.find(c=>c.id===evaluationCase && c.question===question) : undefined;
+    let evidence:unknown=[]; let mode:string|null=null; let output:string|null=null;
+    const evaluationModel=process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
+    if(test) res.once('finish',()=>{void recordEvaluation({githubId:id,caseId:test.id,repository:`${owner}/${repo}`,question,answer:output,evidence,retrieval:mode,latency:Date.now()-started,model:evaluationModel,status:res.statusCode}).catch(()=>console.error('Evaluation persistence failed'));});
     try {
       const base=`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
       const info=await github(base,0);
@@ -29,6 +35,7 @@ aiRouter.post('/ask', async (req,res) => {
       let readme='';try{const r=await github(base+'/readme',0);readme=Buffer.from(r.content||'','base64').toString('utf8').slice(0,12000);}catch(e){if(!(e instanceof GitHubError)||e.status!==404)throw e;}
       const languages=await github(base+'/languages',0);
       const retrieved=await retrieve(info,readme,languages,question);
+      evidence=retrieved.chunks; mode=retrieved.retrieval;
       const sources=retrieved.chunks.map((c:{label:string;url:string;similarity:number|null})=>({label:c.label,url:c.url,similarity:c.similarity}));
       const context=JSON.stringify(retrieved.chunks);
       const model=process.env.GEMINI_MODEL?.trim() || 'gemini-3.1-flash-lite';
@@ -41,6 +48,7 @@ aiRouter.post('/ask', async (req,res) => {
       const data=await r.json();
       const answer=data.candidates?.[0]?.content?.parts?.filter((p:{thought?:boolean;text?:string})=>!p.thought&&typeof p.text==='string').map((p:{text:string})=>p.text).join('\n');
       if(typeof answer!=='string'||!answer.trim()){res.status(502).json({message:'AI returned no answer.'});return;}
+      output=answer;
       res.json({answer,sources,indexed:retrieved.indexed,retrieval:retrieved.retrieval});
     }finally{active--;}
   }catch(e){const embeddingStatus=(e as {embeddingStatus?:number}).embeddingStatus;if(embeddingStatus){res.status(embeddingStatus===429?429:502).json({message:embeddingStatus===429?'Gemini embedding quota reached. Try later.':'Embedding request failed. Check GEMINI_EMBEDDING_MODEL and access.'});return;}if(e instanceof GitHubError){res.status(e.status===404?404:e.status===429?429:502).json({message:e.message});return;} const kind=e instanceof Error?e.name:'Unknown'; console.error('AI pipeline failed', {kind}); res.status(502).json({message:kind==='TimeoutError'?'AI request timed out. Please retry.':'Unable to retrieve repository evidence or generate an answer. Check backend logs.'});}
